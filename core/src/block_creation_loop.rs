@@ -87,6 +87,8 @@ const TIME_TO_COMPLETE_BLOCK_BROADCAST: Duration = Duration::from_millis(6);
 // completions.
 const BLOCK_PRODUCTION_BUFFER: Duration = Duration::from_millis(50);
 
+const BLOCK_ENGINE_BUFFER: Duration = Duration::from_millis(10);
+
 /// Source of a leader-window notification consumed by BCL.
 enum ParentSource {
     /// Parent from ParentReady event for this leader window is already known.
@@ -464,7 +466,7 @@ fn reset_poh_recorder(bank: &Arc<Bank>, ctx: &LeaderContext) {
 /// Returns the elapsed leader-window time at which `slot` must be completed.
 fn block_timeout(bank: &Bank, slot: Slot) -> Duration {
     block_deadline(
-        Duration::from_nanos_u128(bank.ns_per_slot_at_slot(slot)),
+        Duration::from_nanos_u128(bank.ns_per_slot_at_slot(slot)) + BLOCK_ENGINE_BUFFER,
         slot,
     )
 }
@@ -1182,7 +1184,8 @@ fn handle_parent_ready(
 
 fn update_leader_window_clock(ctx: &LeaderContext, slot: Slot, started_at: Instant) {
     let slot_duration =
-        Duration::from_nanos_u128(ctx.sharable_banks.root().ns_per_slot_at_slot(slot));
+        Duration::from_nanos_u128(ctx.sharable_banks.root().ns_per_slot_at_slot(slot))
+            + BLOCK_ENGINE_BUFFER;
     ctx.alpenglow_slot_clock
         .update_leader(slot, started_at, slot_duration);
 }
