@@ -43,7 +43,12 @@ async fn run_session(config: &Config, token: &CancellationToken) -> Result<Resul
 
     let connect = async {
         let (block_engine, remote_tpu) = tokio::join!(
-            BlockEngine::connect(&config.block_engine_url, config.strategy, &admin),
+            BlockEngine::connect(
+                &config.block_engine_url,
+                config.strategy,
+                config.jito_proxy,
+                &admin
+            ),
             RemoteTpu::connect(&config.remote_tpu_url, &admin),
         );
         // The validator hands block production over at the handshake

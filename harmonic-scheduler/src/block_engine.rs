@@ -34,10 +34,10 @@ use {
     validator_protos::{
         block::Block,
         block_engine::{
-            BlockBuilderFeeInfoRequest, SchedulingStrategy, SetStrategyRequest,
-            SubmitLeaderWindowInfoRequest, SubscribeBlocksRequest, SubscribeBundlesRequest,
-            SubscribeBundlesResponse, SubscribePacketsRequest, SubscribePacketsResponse,
-            block_engine_validator_client::BlockEngineValidatorClient,
+            BlockBuilderFeeInfoRequest, SchedulingStrategy, SetJitoProxyRequest,
+            SetStrategyRequest, SubmitLeaderWindowInfoRequest, SubscribeBlocksRequest,
+            SubscribeBundlesRequest, SubscribeBundlesResponse, SubscribePacketsRequest,
+            SubscribePacketsResponse, block_engine_validator_client::BlockEngineValidatorClient,
         },
     },
 };
@@ -100,8 +100,11 @@ pub struct BlockEngine {
     fee_info: BlockBuilderFeeInfo,
     /// Publishes the scheduling strategy in each tip crank
     memo: &'static str,
-    bundle_stream: Streaming<SubscribeBundlesResponse>,
-    packet_stream: Streaming<SubscribePacketsResponse>,
+    /// Jito bundles and packets; None if disabled
+    jito_streams: Option<(
+        Streaming<SubscribeBundlesResponse>,
+        Streaming<SubscribePacketsResponse>,
+    )>,
     block_stream: Streaming<Block>,
     /// Keeps the block stream's own connection open
     block_channel: Channel,
@@ -109,14 +112,20 @@ pub struct BlockEngine {
 
 impl BlockEngine {
     /// Connect to the block engine, retrying until it succeeds
-    pub async fn connect(url: &Uri, strategy: Strategy, admin: &AdminRpc) -> Self {
+    pub async fn connect(
+        url: &Uri,
+        strategy: Strategy,
+        jito_proxy: bool,
+        admin: &AdminRpc,
+    ) -> Self {
         info!(%url, "connecting to block engine");
         let mut failed = false;
         loop {
-            match Self::try_connect(url, strategy, admin).await {
+            match Self::try_connect(url, strategy, jito_proxy, admin).await {
                 Ok(block_engine) => {
                     info!(
                         %strategy,
+                        jito_proxy,
                         block_builder = %block_engine.fee_info.block_builder,
                         commission = block_engine.fee_info.commission,
                         "connected to block engine"
@@ -145,8 +154,7 @@ impl BlockEngine {
             client,
             fee_info,
             memo,
-            bundle_stream,
-            packet_stream,
+            jito_streams,
             block_stream,
             block_channel,
         } = self;
@@ -172,8 +180,10 @@ impl BlockEngine {
         ));
         // spawn each loop as its own task, so bulk stream decoding never delays the others
         tasks.spawn(forward_blocks(block_stream, block_channel, blocks));
-        tasks.spawn(forward_bundles(bundle_stream, bundles));
-        tasks.spawn(forward_packets(packet_stream, packets));
+        if let Some((bundle_stream, packet_stream)) = jito_streams {
+            tasks.spawn(forward_bundles(bundle_stream, bundles));
+            tasks.spawn(forward_packets(packet_stream, packets));
+        }
         tasks.spawn(refresh_fee_info(client, fee_info));
         tasks.spawn(async move {
             connection
@@ -183,8 +193,13 @@ impl BlockEngine {
         });
     }
 
-    /// Connect, authenticate, set the strategy, fetch fee info, and subscribe to every stream
-    async fn try_connect(url: &Uri, strategy: Strategy, admin: &AdminRpc) -> Result<Self> {
+    /// Connect, authenticate, set the strategy and Jito proxying, fetch fee info, and subscribe
+    async fn try_connect(
+        url: &Uri,
+        strategy: Strategy,
+        jito_proxy: bool,
+        admin: &AdminRpc,
+    ) -> Result<Self> {
         let connection = Connection::connect(url, admin).await?;
         let mut client = new_client(connection.channel.clone(), &connection.interceptor);
         client
@@ -193,19 +208,30 @@ impl BlockEngine {
             })
             .await
             .context("set_strategy")?;
+        client
+            .set_jito_proxy(SetJitoProxyRequest {
+                enabled: jito_proxy,
+            })
+            .await
+            .context("set_jito_proxy")?;
 
         let fee_info = get_fee_info(&mut client).await?;
 
-        let bundle_stream = client
-            .subscribe_bundles2(SubscribeBundlesRequest {})
-            .await
-            .context("subscribe bundles")?
-            .into_inner();
-        let packet_stream = client
-            .subscribe_packets(SubscribePacketsRequest {})
-            .await
-            .context("subscribe packets")?
-            .into_inner();
+        let jito_streams = if jito_proxy {
+            let bundle_stream = client
+                .subscribe_bundles2(SubscribeBundlesRequest {})
+                .await
+                .context("subscribe bundles")?
+                .into_inner();
+            let packet_stream = client
+                .subscribe_packets(SubscribePacketsRequest {})
+                .await
+                .context("subscribe packets")?
+                .into_inner();
+            Some((bundle_stream, packet_stream))
+        } else {
+            None
+        };
         // Its own connection, so block data never queues behind bundle and packet traffic
         let block_channel = connect_channel(&connection.endpoint)
             .await
@@ -224,8 +250,7 @@ impl BlockEngine {
             client,
             fee_info,
             memo: strategy.memo(),
-            bundle_stream,
-            packet_stream,
+            jito_streams,
             block_stream,
             block_channel,
         })

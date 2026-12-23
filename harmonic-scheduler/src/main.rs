@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         log_format,
         block_engine_url,
         strategy,
+        jito_proxy,
         remote_tpu_url,
         num_workers,
     } = &config;
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
         %log_format,
         %block_engine_url,
         %strategy,
+        jito_proxy,
         %remote_tpu_url,
         num_workers,
         "starting"

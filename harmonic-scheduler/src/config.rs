@@ -3,7 +3,7 @@
 use {
     crate::{block_engine::Strategy, logging::LogFormat},
     agave_scheduler_handshake::MAX_WORKERS,
-    clap::{Parser, builder::RangedU64ValueParser},
+    clap::{ArgAction, Parser, builder::RangedU64ValueParser},
     std::path::PathBuf,
     tonic::transport::Uri,
 };
@@ -33,6 +33,10 @@ pub struct Config {
     /// Block builder scheduling strategy
     #[arg(long, value_enum, ignore_case = true, default_value_t = Strategy::Fba)]
     pub strategy: Strategy,
+
+    /// Receive Jito packets and bundles through the block engine
+    #[arg(long, action = ArgAction::Set, default_value_t = true)]
+    pub jito_proxy: bool,
 
     /// Remote TPU gRPC endpoint
     #[arg(long, visible_alias = "relayer-url", value_name = "URL", value_parser = parse_url)]
