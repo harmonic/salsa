@@ -386,6 +386,7 @@ pub trait AdminRpc {
         meta: Self::Metadata,
         tpu: SocketAddr,
         tpu_forwards: SocketAddr,
+        shred_receiver: SocketAddr,
     ) -> Result<()>;
 
     #[rpc(meta, name = "clearTpuOverride")]
@@ -1186,14 +1187,18 @@ impl AdminRpc for AdminRpcImpl {
         meta: Self::Metadata,
         tpu: SocketAddr,
         tpu_forwards: SocketAddr,
+        shred_receiver: SocketAddr,
     ) -> Result<()> {
-        debug!("set_tpu_override rpc request received: tpu={tpu} tpu_forwards={tpu_forwards}");
+        debug!(
+            "set_tpu_override rpc request received: tpu={tpu} tpu_forwards={tpu_forwards} \
+             shred_receiver={shred_receiver}"
+        );
         meta.with_post_init(|post_init| {
             post_init
                 .tpu_override
                 .lock()
                 .unwrap()
-                .set(tpu, tpu_forwards)
+                .set(tpu, tpu_forwards, shred_receiver)
                 .map_err(|err| jsonrpc_core::Error {
                     code: match err {
                         TpuOverrideError::NoSession => ErrorCode::InvalidRequest,
@@ -1889,7 +1894,10 @@ mod tests {
             serde_json::from_str(&io.handle_request_sync(&request, meta.clone()).unwrap()).unwrap()
         };
 
-        let response = request("setTpuOverride", r#""10.0.0.1:8009", "10.0.0.1:8010""#);
+        let response = request(
+            "setTpuOverride",
+            r#""10.0.0.1:8009", "10.0.0.1:8010", "10.0.0.1:8001""#,
+        );
         assert_eq!(response["error"]["code"], ErrorCode::InvalidRequest.code());
         assert_eq!(
             response["error"]["message"],

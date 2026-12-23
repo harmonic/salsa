@@ -38,6 +38,8 @@ const CONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(1);
 /// How often to report stream drops
 const DROP_REPORT_INTERVAL: Duration = Duration::from_secs(1);
+/// A QUIC port is this far above the UDP port the remote TPU reports
+const QUIC_PORT_OFFSET: u16 = 6;
 
 /// Connected and subscribed remote TPU session; it checks auth only at subscribe
 pub struct RemoteTpu {
@@ -48,6 +50,8 @@ pub struct RemoteTpu {
     tpu: SocketAddr,
     /// Remote TPU QUIC address advertised in gossip as the validator's TPU forwards
     tpu_forwards: SocketAddr,
+    /// Remote TPU UDP address that gets the validator's leader shreds first
+    shred_receiver: SocketAddr,
 }
 
 impl RemoteTpu {
@@ -61,6 +65,7 @@ impl RemoteTpu {
                     info!(
                         tpu = %remote_tpu.tpu,
                         tpu_forwards = %remote_tpu.tpu_forwards,
+                        shred_receiver = %remote_tpu.shred_receiver,
                         "connected to remote tpu"
                     );
                     return remote_tpu;
@@ -84,7 +89,7 @@ impl RemoteTpu {
     ) {
         tasks.spawn(async move {
             admin
-                .set_tpu_override(self.tpu, self.tpu_forwards)
+                .set_tpu_override(self.tpu, self.tpu_forwards, self.shred_receiver)
                 .await
                 .context("tpu override")?;
             forward_packets(self.stream, self.channel, packets)
@@ -105,8 +110,9 @@ impl RemoteTpu {
             .await
             .context("get tpu configs")?
             .into_inner();
-        let tpu = quic_addr(response.tpu, "tpu")?;
-        let tpu_forwards = quic_addr(response.tpu_forward, "tpu_forward")?;
+        let tpu = socket_addr(response.tpu, QUIC_PORT_OFFSET, "tpu")?;
+        let tpu_forwards = socket_addr(response.tpu_forward, QUIC_PORT_OFFSET, "tpu_forward")?;
+        let shred_receiver = socket_addr(response.shred_receiver, 0, "shred_receiver")?;
 
         let stream = client
             .subscribe_packets(SubscribePacketsRequest {})
@@ -118,12 +124,13 @@ impl RemoteTpu {
             channel: connection.channel,
             tpu,
             tpu_forwards,
+            shred_receiver,
         })
     }
 }
 
-/// Convert a UDP socket the remote TPU reports into its QUIC address (port+6)
-fn quic_addr(socket: Option<Socket>, what: &str) -> Result<SocketAddr> {
+/// Convert a UDP socket the remote TPU reports into an address, `port_offset` above its port
+fn socket_addr(socket: Option<Socket>, port_offset: u16, what: &str) -> Result<SocketAddr> {
     let socket = socket.with_context(|| format!("missing {what}"))?;
     let ip: IpAddr = socket
         .ip
@@ -131,7 +138,7 @@ fn quic_addr(socket: Option<Socket>, what: &str) -> Result<SocketAddr> {
         .with_context(|| format!("invalid {what} ip '{}'", socket.ip))?;
     let port = u16::try_from(socket.port)
         .ok()
-        .and_then(|port| port.checked_add(6))
+        .and_then(|port| port.checked_add(port_offset))
         .with_context(|| format!("invalid {what} port {}", socket.port))?;
     Ok(SocketAddr::new(ip, port))
 }

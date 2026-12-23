@@ -1,10 +1,11 @@
 //! TPU addresses an external scheduler advertises in gossip for the life of its session.
 
 use {
+    arc_swap::ArcSwap,
     log::{error, info},
     solana_gossip::{
         cluster_info::ClusterInfo,
-        contact_info::{Error as ContactInfoError, Protocol},
+        contact_info::{Error as ContactInfoError, Protocol, sanitize_socket},
     },
     std::{net::SocketAddr, sync::Arc},
     thiserror::Error,
@@ -16,13 +17,15 @@ pub enum TpuOverrideError {
     NoSession,
     #[error("the node does not publish QUIC TPU addresses")]
     NotPublished,
-    #[error("invalid TPU address: {0}")]
+    #[error("invalid address: {0}")]
     InvalidAddress(#[from] ContactInfoError),
 }
 
 pub struct TpuOverride {
     cluster_info: Arc<ClusterInfo>,
     active_session: bool,
+    /// Gets this node's leader shreds ahead of Turbine while the override is advertised
+    pub(crate) harmonic_receiver: Arc<ArcSwap<Option<SocketAddr>>>,
     /// The node's local `(tpu, tpu_forwards)` while the override is advertised
     local_addresses: Option<(SocketAddr, SocketAddr)>,
 }
@@ -32,6 +35,7 @@ impl TpuOverride {
         Self {
             cluster_info,
             active_session: false,
+            harmonic_receiver: Arc::new(ArcSwap::from_pointee(None)),
             local_addresses: None,
         }
     }
@@ -40,11 +44,13 @@ impl TpuOverride {
         self.active_session = true;
     }
 
-    /// Advertise `tpu` and `tpu_forwards` until [`Self::clear`] or the session ends.
+    /// Advertise `tpu` and `tpu_forwards`, and send leader shreds to `shred_receiver`, until
+    /// [`Self::clear`] or the session ends.
     pub fn set(
         &mut self,
         tpu: SocketAddr,
         tpu_forwards: SocketAddr,
+        shred_receiver: SocketAddr,
     ) -> Result<(), TpuOverrideError> {
         if !self.active_session {
             return Err(TpuOverrideError::NoSession);
@@ -54,19 +60,25 @@ impl TpuOverride {
             .tpu(Protocol::QUIC)
             .zip(contact_info.tpu_forwards(Protocol::QUIC))
             .ok_or(TpuOverrideError::NotPublished)?;
-        // Check both addresses before advertising either
+        // Check every address before applying any
         contact_info.set_tpu(Protocol::QUIC, tpu)?;
         contact_info.set_tpu_forwards(Protocol::QUIC, tpu_forwards)?;
+        sanitize_socket(&shred_receiver)?;
         // Save the node's local addresses once; a later call would save the previous override
         self.local_addresses.get_or_insert(advertised);
         self.cluster_info.set_tpu_quic(tpu)?;
         self.cluster_info.set_tpu_forwards_quic(tpu_forwards)?;
-        info!("Public TPU addresses overridden: tpu={tpu} tpu_forwards={tpu_forwards}");
+        self.harmonic_receiver.store(Arc::new(Some(shred_receiver)));
+        info!(
+            "Public TPU addresses overridden: tpu={tpu} tpu_forwards={tpu_forwards} \
+             shred_receiver={shred_receiver}"
+        );
         Ok(())
     }
 
-    /// Advertise the node's local addresses again.
+    /// Advertise the node's local addresses again and stop sending to the shred receiver.
     pub fn clear(&mut self) {
+        self.harmonic_receiver.store(Arc::new(None));
         let Some((tpu, tpu_forwards)) = self.local_addresses.take() else {
             return;
         };
@@ -114,6 +126,8 @@ mod tests {
     #[test]
     fn test_override_is_scoped_to_session() {
         let mut tpu_override = tpu_override();
+        let harmonic_receiver = tpu_override.harmonic_receiver.clone();
+        let receiver = "10.0.0.1:8001".parse().unwrap();
         let local = advertised(&tpu_override);
         let remote = (
             "10.0.0.1:8009".parse().unwrap(),
@@ -121,25 +135,27 @@ mod tests {
         );
 
         assert!(matches!(
-            tpu_override.set(remote.0, remote.1),
+            tpu_override.set(remote.0, remote.1, receiver),
             Err(TpuOverrideError::NoSession)
         ));
         assert_eq!(advertised(&tpu_override), local);
 
         tpu_override.start_session();
-        tpu_override.set(remote.0, remote.1).unwrap();
+        tpu_override.set(remote.0, remote.1, receiver).unwrap();
         assert_eq!(advertised(&tpu_override), remote);
         // A second override keeps the node's local addresses
-        tpu_override.set(remote.1, remote.0).unwrap();
+        tpu_override.set(remote.1, remote.0, receiver).unwrap();
+        assert_eq!(**harmonic_receiver.load(), Some(receiver));
         tpu_override.end_session();
+        assert_eq!(**harmonic_receiver.load(), None);
         assert_eq!(advertised(&tpu_override), local);
         assert!(matches!(
-            tpu_override.set(remote.0, remote.1),
+            tpu_override.set(remote.0, remote.1, receiver),
             Err(TpuOverrideError::NoSession)
         ));
 
         tpu_override.start_session();
-        tpu_override.set(remote.0, remote.1).unwrap();
+        tpu_override.set(remote.0, remote.1, receiver).unwrap();
         tpu_override.clear();
         assert_eq!(advertised(&tpu_override), local);
         // Nothing to clear
@@ -157,10 +173,20 @@ mod tests {
         assert!(matches!(
             tpu_override.set(
                 "10.0.0.1:8009".parse().unwrap(),
-                "10.0.0.1:0".parse().unwrap()
+                "10.0.0.1:0".parse().unwrap(),
+                "10.0.0.1:8001".parse().unwrap(),
+            ),
+            Err(TpuOverrideError::InvalidAddress(_))
+        ));
+        assert!(matches!(
+            tpu_override.set(
+                "10.0.0.1:8009".parse().unwrap(),
+                "10.0.0.1:8010".parse().unwrap(),
+                "10.0.0.1:0".parse().unwrap(),
             ),
             Err(TpuOverrideError::InvalidAddress(_))
         ));
         assert_eq!(advertised(&tpu_override), local);
+        assert_eq!(**tpu_override.harmonic_receiver.load(), None);
     }
 }

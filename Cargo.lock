@@ -13264,8 +13264,8 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "validator-protos"
-version = "0.2.1"
-source = "git+https://github.com/harmonic/validator-protos.git?tag=v0.2.1#fef4a096c9ef92e0d725fc40da2fa3d80f0602cd"
+version = "0.3.0"
+source = "git+https://github.com/harmonic/validator-protos.git?tag=v0.3.0#428dbfc0edb23baf1f5bbdb2b406e310226b4a4b"
 dependencies = [
  "prost 0.14.4",
  "prost-types 0.14.4",

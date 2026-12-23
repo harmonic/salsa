@@ -130,11 +130,17 @@ impl AdminRpc {
         Ok(Some(crank))
     }
 
-    /// Advertise `tpu` and `tpu_forwards` in gossip until the session ends
-    pub async fn set_tpu_override(&self, tpu: SocketAddr, tpu_forwards: SocketAddr) -> Result<()> {
-        let params = Params::Array(vec![json!(tpu), json!(tpu_forwards)]);
+    /// Advertise `tpu` and `tpu_forwards` in gossip, and send leader shreds to
+    /// `shred_receiver`, until the session ends
+    pub async fn set_tpu_override(
+        &self,
+        tpu: SocketAddr,
+        tpu_forwards: SocketAddr,
+        shred_receiver: SocketAddr,
+    ) -> Result<()> {
+        let params = Params::Array(vec![json!(tpu), json!(tpu_forwards), json!(shred_receiver)]);
         call::<Value>(&self.client, &self.broken, "setTpuOverride", params).await?;
-        info!(%tpu, %tpu_forwards, "tpu override set");
+        info!(%tpu, %tpu_forwards, %shred_receiver, "tpu override set");
         Ok(())
     }
 

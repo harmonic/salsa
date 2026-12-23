@@ -34,6 +34,7 @@ const MAX_BROADCAST_BLACKLIST_SIZE: usize = 16;
 
 #[derive(Clone)]
 pub struct StandardBroadcastRun {
+    pub(super) harmonic_receiver: Arc<ArcSwap<Option<SocketAddr>>>,
     slot: Slot,
     // Parent encoded in shred headers. This must remain stable for the slot
     // because it is used to derive PARENT_OFFSET.
@@ -83,6 +84,7 @@ impl StandardBroadcastRun {
             CLUSTER_NODES_CACHE_TTL,
         ));
         Self {
+            harmonic_receiver: Arc::new(ArcSwap::from_pointee(None)),
             slot: Slot::MAX,
             parent: Slot::MAX,
             parent_block_id: BlockId::default(),
@@ -616,6 +618,7 @@ impl StandardBroadcastRun {
             bank_forks,
             &self.leader_schedule_cache,
             cluster_info.socket_addr_space(),
+            **self.harmonic_receiver.load(),
             shred_receiver_addresses,
             multicast_receiver_address,
         )?;

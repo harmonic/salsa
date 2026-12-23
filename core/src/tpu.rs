@@ -308,6 +308,7 @@ impl Tpu {
             duplicate_confirmed_slot_sender,
         );
 
+        let harmonic_receiver = tpu_override.lock().unwrap().harmonic_receiver.clone();
         let banking_stage = BankingStage::new_num_threads(
             block_production_method,
             poh_recorder.clone(),
@@ -378,6 +379,7 @@ impl Tpu {
             shred_version,
             turbine_xdp_sender,
             votor_event_sender,
+            harmonic_receiver,
             shred_receiver_addresses,
             multicast_receiver_address,
         );

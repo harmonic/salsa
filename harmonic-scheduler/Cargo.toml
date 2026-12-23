@@ -43,7 +43,7 @@ tonic = { workspace = true, features = ["transport", "tls-ring", "tls-webpki-roo
 tracing = { workspace = true }
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-validator-protos = { git = "https://github.com/harmonic/validator-protos.git", tag = "v0.2.1", version = "0.2.1", features = ["client"] }
+validator-protos = { git = "https://github.com/harmonic/validator-protos.git", tag = "v0.3.0", version = "0.3.0", features = ["client"] }
 
 [dev-dependencies]
 bincode = { workspace = true }

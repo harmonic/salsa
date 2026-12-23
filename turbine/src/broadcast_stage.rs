@@ -171,6 +171,7 @@ impl BroadcastStageType {
         shred_version: u16,
         xdp_sender: Option<XdpSender>,
         votor_event_sender: VotorEventSender,
+        harmonic_receiver: Arc<ArcSwap<Option<SocketAddr>>>,
         shred_receiver_addresses: Arc<ArcSwap<ShredReceiverAddresses>>,
         multicast_receiver_address: Arc<ArcSwap<Option<SocketAddr>>>,
     ) -> BroadcastStage {
@@ -184,12 +185,16 @@ impl BroadcastStageType {
                 exit_sender,
                 blockstore,
                 bank_forks,
-                StandardBroadcastRun::new(
-                    shred_version,
-                    migration_status,
-                    votor_event_sender,
-                    leader_schedule_cache,
-                ),
+                {
+                    let mut run = StandardBroadcastRun::new(
+                        shred_version,
+                        migration_status,
+                        votor_event_sender,
+                        leader_schedule_cache,
+                    );
+                    run.harmonic_receiver = harmonic_receiver;
+                    run
+                },
                 xdp_sender,
                 shred_receiver_addresses,
                 multicast_receiver_address,
@@ -597,6 +602,7 @@ pub fn broadcast_shreds(
     bank_forks: &RwLock<BankForks>,
     leader_schedule_cache: &LeaderScheduleCache,
     socket_addr_space: &SocketAddrSpace,
+    harmonic_receiver: Option<SocketAddr>,
     shred_receiver_addresses: &ShredReceiverAddresses,
     multicast_receiver_address: &Option<SocketAddr>,
 ) -> Result<()> {
@@ -627,13 +633,17 @@ pub fn broadcast_shreds(
         // separately so they can be sent through shred_receiver_socket (0.0.0.0:0), letting the
         // kernel routing table pick the outbound interface per destination, on both the UDP and
         // XDP transmit paths.
-        if !external_addrs.contains(&addr) {
+        if Some(addr) != harmonic_receiver && !external_addrs.contains(&addr) {
             external_addrs.push(addr);
         }
     }
 
-    let packet_capacity = shreds.len().saturating_mul(2 + external_addrs.len());
+    let packet_capacity = shreds.len().saturating_mul(3 + external_addrs.len());
     let mut all_packets = Vec::with_capacity(packet_capacity);
+    // Packets go out in order, so the Harmonic receiver gets every shred before Turbine does
+    if let Some(addr) = harmonic_receiver {
+        all_packets.extend(shreds.iter().map(|shred| (shred.payload(), addr)));
+    }
     for (slot, shreds) in shreds.iter().chunk_by(|shred| shred.slot()).into_iter() {
         let cluster_nodes = cluster_nodes_cache.get(slot, &root_bank, &working_bank, cluster_info);
         update_peer_stats(&cluster_nodes, last_datapoint_submit);
@@ -836,6 +846,46 @@ pub mod test {
             )),
         }));
         leader_schedule_cache
+    }
+
+    #[test]
+    fn test_harmonic_receiver_gets_each_shred_once() {
+        let bind = || solana_net_utils::sockets::bind_to_localhost_unique().unwrap();
+        let (sender, external_sender, receiver) = (bind(), bind(), bind());
+        receiver.set_nonblocking(true).unwrap();
+        let addr = receiver.local_addr().unwrap();
+
+        let bank = Bank::new_for_tests(&create_genesis_config(10_000).genesis_config);
+        let leader_schedule_cache = LeaderScheduleCache::new_from_bank(&bank);
+        let bank_forks = BankForks::new_rw_arc(bank);
+        let keypair = Arc::new(Keypair::new());
+        let cluster_info = ClusterInfo::new(
+            Node::new_localhost_with_pubkey(&keypair.pubkey()).info,
+            keypair,
+            SocketAddrSpace::Unspecified,
+        );
+        let (shreds, ..) = make_transmit_shreds(1, 1);
+
+        for shred_receivers in [&[][..], &[addr]] {
+            broadcast_shreds(
+                BroadcastSocket::Udp(&sender),
+                &external_sender,
+                &shreds,
+                &ClusterNodesCache::new(CLUSTER_NODES_CACHE_NUM_EPOCH_CAP, CLUSTER_NODES_CACHE_TTL),
+                &AtomicInterval::default(),
+                &mut TransmitShredsStats::default(),
+                &cluster_info,
+                &bank_forks,
+                &leader_schedule_cache,
+                &SocketAddrSpace::Unspecified,
+                Some(addr),
+                &ShredReceiverAddresses::from_slice(shred_receivers),
+                &None,
+            )
+            .unwrap();
+            let received = std::iter::from_fn(|| receiver.recv(&mut [0; 1500]).ok()).count();
+            assert_eq!(received, shreds.len());
+        }
     }
 
     #[test]
